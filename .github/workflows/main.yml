@@ -30,36 +30,27 @@ jobs:
         run: |
           PROJECT_DIR=""
           for candidate in "." "vision ai asistant" "vision-ai-assistant" "Vision-1"; do
-            if [[ -f "$candidate/settings.gradle.kts" || -f "$candidate/settings.gradle" || -f "$candidate/app/build.gradle.kts" || -f "$candidate/app/build.gradle" ]]; then
+            if [[ -f "$candidate/settings.gradle.kts" || -f "$candidate/settings.gradle" ]]; then
               PROJECT_DIR="$candidate"
               break
             fi
           done
 
           if [[ -z "$PROJECT_DIR" ]]; then
-            FOUND_GRADLE=$(find . -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" \) | head -n 1)
-            if [[ -n "$FOUND_GRADLE" ]]; then
-              PARENT_DIR=$(dirname "$FOUND_GRADLE")
-              if [[ "$(basename "$PARENT_DIR")" == "app" ]]; then
-                PROJECT_DIR=$(dirname "$PARENT_DIR")
-              else
-                PROJECT_DIR="$PARENT_DIR"
-              fi
+            FOUND_SETTINGS=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
+            if [[ -n "$FOUND_SETTINGS" ]]; then
+              PROJECT_DIR=$(dirname "$FOUND_SETTINGS")
             fi
           fi
 
           if [[ -z "$PROJECT_DIR" ]]; then
-            echo "Android project folder not found after unzip!"
-            find . -maxdepth 3
+            echo "Android project root (settings.gradle) not found!"
+            find . -maxdepth 4
             exit 1
           fi
 
           echo "Using project directory: $PROJECT_DIR"
-          {
-            echo "project_dir<<EOF"
-            echo "$PROJECT_DIR"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -70,7 +61,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: "platform-tools"
+          packages: "platform-tools;platforms;android-34;build-tools;34.0.0"
 
       - name: Set app name to VISION
         working-directory: ${{ steps.locate.outputs.project_dir }}
@@ -83,17 +74,22 @@ jobs:
           strings_path = os.path.join(res_values, "strings.xml")
 
           if os.path.exists(strings_path):
-              tree = ET.parse(strings_path)
-              root = tree.getroot()
-              found = False
-              for elem in root.findall("string"):
-                  if elem.attrib.get("name") == "app_name":
+              try:
+                  tree = ET.parse(strings_path)
+                  root = tree.getroot()
+                  found = False
+                  for elem in root.findall("string"):
+                      if elem.attrib.get("name") == "app_name":
+                          elem.text = "VISION"
+                          found = True
+                  if not found:
+                      elem = ET.SubElement(root, "string", name="app_name")
                       elem.text = "VISION"
-                      found = True
-              if not found:
-                  elem = ET.SubElement(root, "string", name="app_name")
-                  elem.text = "VISION"
-              tree.write(strings_path, encoding="utf-8", xml_declaration=True)
+                  tree.write(strings_path, encoding="utf-8", xml_declaration=True)
+              except ET.ParseError as e:
+                  print(f"Warning: Could not parse strings.xml ({e}), writing clean strings.xml")
+                  with open(strings_path, "w", encoding="utf-8") as f:
+                      f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">VISION</string>\n</resources>\n')
           else:
               with open(strings_path, "w", encoding="utf-8") as f:
                   f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">VISION</string>\n</resources>\n')
@@ -114,24 +110,20 @@ jobs:
                   text = re.sub(r'jvmTarget\s*=\s*["\']1\.8["\']', 'jvmTarget = "17"', text)
                   text = re.sub(r'jvmTarget\s+["\']1\.8["\']', 'jvmTarget "17"', text)
 
-                  if "compileOptions" not in text:
-                      if "android {" in text:
+                  if "android {" in text:
+                      if "compileOptions" not in text:
                           text = re.sub(
                               r'android\s*\{',
-                              'android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n    kotlinOptions {\n        jvmTarget = "17"\n    }',
+                              'android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }',
                               text,
                               count=1
                           )
-                      else:
-                          text += '\nandroid {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n}\n'
-                  else:
                       if "kotlinOptions" not in text:
                           text = re.sub(
-                              r'compileOptions\s*\{.*?\n\s*\}',
-                              lambda m: m.group(0) + '\n    kotlinOptions {\n        jvmTarget = "17"\n    }',
+                              r'android\s*\{',
+                              'android {\n    kotlinOptions {\n        jvmTarget = "17"\n    }',
                               text,
-                              count=1,
-                              flags=re.DOTALL
+                              count=1
                           )
 
                   with open(gradle_file, "w", encoding="utf-8") as f:
