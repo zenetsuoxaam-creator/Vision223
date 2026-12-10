@@ -1,0 +1,156 @@
+name: Build VISION Android APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip project archive
+        run: |
+          if [ -f "VISION_AI_HYBRID_ONLINE_OFFLINE_SHORTS_ALL_logo.zip" ]; then
+            unzip -q -o "VISION_AI_HYBRID_ONLINE_OFFLINE_SHORTS_ALL_logo.zip"
+          else
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              unzip -q -o "$ZIP_FILE"
+            fi
+          fi
+          ls -la
+
+      - name: Locate project directory
+        id: locate
+        run: |
+          PROJECT_DIR=""
+          for candidate in "." "vision ai asistant" "vision-ai-assistant" "Vision-1"; do
+            if [[ -f "$candidate/settings.gradle.kts" || -f "$candidate/settings.gradle" || -f "$candidate/app/build.gradle.kts" || -f "$candidate/app/build.gradle" ]]; then
+              PROJECT_DIR="$candidate"
+              break
+            fi
+          done
+
+          if [[ -z "$PROJECT_DIR" ]]; then
+            FOUND_GRADLE=$(find . -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" \) | head -n 1)
+            if [[ -n "$FOUND_GRADLE" ]]; then
+              PARENT_DIR=$(dirname "$FOUND_GRADLE")
+              if [[ "$(basename "$PARENT_DIR")" == "app" ]]; then
+                PROJECT_DIR=$(dirname "$PARENT_DIR")
+              else
+                PROJECT_DIR="$PARENT_DIR"
+              fi
+            fi
+          fi
+
+          if [[ -z "$PROJECT_DIR" ]]; then
+            echo "Android project folder not found after unzip!"
+            find . -maxdepth 3
+            exit 1
+          fi
+
+          echo "Using project directory: $PROJECT_DIR"
+          {
+            echo "project_dir<<EOF"
+            echo "$PROJECT_DIR"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+
+      - name: Set app name to VISION
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          python3 - << 'EOF'
+          import os, xml.etree.ElementTree as ET
+
+          res_values = "app/src/main/res/values"
+          os.makedirs(res_values, exist_ok=True)
+          strings_path = os.path.join(res_values, "strings.xml")
+
+          if os.path.exists(strings_path):
+              tree = ET.parse(strings_path)
+              root = tree.getroot()
+              found = False
+              for elem in root.findall("string"):
+                  if elem.attrib.get("name") == "app_name":
+                      elem.text = "VISION"
+                      found = True
+              if not found:
+                  elem = ET.SubElement(root, "string", name="app_name")
+                  elem.text = "VISION"
+              tree.write(strings_path, encoding="utf-8", xml_declaration=True)
+          else:
+              with open(strings_path, "w", encoding="utf-8") as f:
+                  f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">VISION</string>\n</resources>\n')
+          EOF
+
+      - name: Align Java and Kotlin JVM target to 17
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          for gradle_file in ["app/build.gradle.kts", "app/build.gradle"]:
+              if os.path.exists(gradle_file):
+                  with open(gradle_file, "r", encoding="utf-8", errors="ignore") as f:
+                      text = f.read()
+
+                  text = re.sub(r'JavaVersion\.VERSION_1_8', 'JavaVersion.VERSION_17', text)
+                  text = re.sub(r'jvmTarget\s*=\s*["\']1\.8["\']', 'jvmTarget = "17"', text)
+                  text = re.sub(r'jvmTarget\s+["\']1\.8["\']', 'jvmTarget "17"', text)
+
+                  if "compileOptions" not in text:
+                      if "android {" in text:
+                          text = re.sub(
+                              r'android\s*\{',
+                              'android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n    kotlinOptions {\n        jvmTarget = "17"\n    }',
+                              text,
+                              count=1
+                          )
+                      else:
+                          text += '\nandroid {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n}\n'
+                  else:
+                      if "kotlinOptions" not in text:
+                          text = re.sub(
+                              r'compileOptions\s*\{.*?\n\s*\}',
+                              lambda m: m.group(0) + '\n    kotlinOptions {\n        jvmTarget = "17"\n    }',
+                              text,
+                              count=1,
+                              flags=re.DOTALL
+                          )
+
+                  with open(gradle_file, "w", encoding="utf-8") as f:
+                      f.write(text)
+          EOF
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --stacktrace
+          else
+            gradle assembleDebug --stacktrace --no-daemon
+          fi
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VISION-debug-apk
+          path: "**/app/build/outputs/apk/debug/*.apk"
+          if-no-files-found: warn
